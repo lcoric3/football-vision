@@ -1,0 +1,30 @@
+# Football Vision - video analiza (prva verzija)
+# Instalacija (Windows PowerShell, iz korijena repozitorija):
+#   python -m venv .venv
+#   .\.venv\Scripts\Activate.ps1
+#   pip install -r requirements.txt
+# Detalji i alternative za Linux/macOS: docs/video_analysis.md
+
+streamlit==1.64.0
+opencv-python==5.0.0.93
+numpy==2.5.3
+pandas==3.0.6
+matplotlib==3.11.2
+
+# Detekcija (YOLO) i eksplicitno ByteTrack pracenje.
+ultralytics==8.4.159
+lap==0.5.13           # potreban za ByteTrack linear assignment; bez njega ultralytics ga sam pokusa instalirati pri pokretanju
+
+# CPU verzija PyTorcha se instalira automatski preko ultralytics/pip na vecini
+# sustava. Za NVIDIA GPU ubrzanje instaliraj CUDA verziju torcha PRIJE ovog
+# fajla, prema https://pytorch.org/get-started/locally/ - vidi docs/video_analysis.md.
+torch==2.14.0
+
+# Staticki ffmpeg binarni program (bez sistemske instalacije) - koristi se za
+# H.264 kopiju oznacenog videa jer OpenCV VideoWriter zapisuje mp4v/FMP4, koji
+# vecina preglednika ne zna reproducirati u HTML5 <video>. Vidi
+# video_analysis.video_io.transcode_to_browser_mp4 i docs/video_analysis.md.
+imageio-ffmpeg==0.6.0
+
+# Testovi
+pytest==9.1.1

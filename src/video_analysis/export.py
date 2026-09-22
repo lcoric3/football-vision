@@ -1,0 +1,99 @@
+"""CSV, JSON metapodaci i putanje izlaznih datoteka jedne obrade."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from .config import CSV_COLUMNS, CSV_SCHEMA_VERSION, METADATA_SCHEMA_VERSION, RUNS_DIR
+
+
+def create_run_dir(run_id: str, runs_dir: Path = RUNS_DIR) -> Path:
+    run_dir = runs_dir / run_id
+    run_dir.mkdir(parents=True, exist_ok=False)
+    return run_dir
+
+
+def output_video_path(run_dir: Path) -> Path:
+    return run_dir / "annotated.mp4"
+
+
+def output_video_web_path(run_dir: Path) -> Path:
+    """H.264 kopija `annotated.mp4` za pregled u pregledniku (vidi video_io.transcode_to_browser_mp4)."""
+    return run_dir / "annotated_web.mp4"
+
+
+def output_csv_path(run_dir: Path) -> Path:
+    return run_dir / "tracks.csv"
+
+
+def output_metadata_path(run_dir: Path) -> Path:
+    return run_dir / "metadata.json"
+
+
+def rows_to_dataframe(rows: list[dict[str, Any]]) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=CSV_COLUMNS)
+    return df
+
+
+def write_csv(rows: list[dict[str, Any]], path: Path) -> pd.DataFrame:
+    df = rows_to_dataframe(rows)
+    df.to_csv(path, index=False)
+    return df
+
+
+@dataclass
+class RunMetadata:
+    schema_version: str
+    run_id: str
+    source_video_path: str
+    source_width: int
+    source_height: int
+    fps_nominal: float
+    timebase_mode: str  # "decoder_pos_msec" ili "cfr_fallback_pos_msec_unreliable"
+    segment_start_s: float
+    segment_duration_s: float
+    roi: list[int] | None
+    model_name: str
+    weights_path: str
+    tracker_config: str
+    confidence_threshold: float
+    device: str
+    dependency_versions: dict[str, str]
+    frames_processed: int
+    frames_with_detections: int
+    status: str  # "success" | "partial" | "no_detections" | "invalid_video" | "model_unavailable" | "missing_dependency" | "write_error"
+    error_message: str | None
+    output_video_path: str | None
+    output_csv_path: str | None
+    output_video_web_path: str | None  # H.264 kopija za pregled u pregledniku; None ako pretvorba nije uspjela/dostupna
+    video_web_error: str | None  # razlog ako output_video_web_path nije stvoren (npr. FFmpeg nedostupan)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def write_metadata_json(metadata: RunMetadata, path: Path) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(metadata.to_dict(), f, ensure_ascii=False, indent=2)
+
+
+def build_track_summary(df: pd.DataFrame) -> pd.DataFrame:
+    """Popis privremenih track ID-ova s vremenom prve/zadnje detekcije i brojem kadrova.
+
+    Napomena: broj redaka ovdje NIJE broj stvarnih igraca (moze ukljucivati
+    suce, trenere ili osobe uz teren, te fragmentirane ID-ove).
+    """
+    if df.empty:
+        return pd.DataFrame(columns=["track_id", "first_seen_s", "last_seen_s", "frame_count"])
+
+    grouped = df.groupby("track_id").agg(
+        first_seen_s=("timestamp_s", "min"),
+        last_seen_s=("timestamp_s", "max"),
+        frame_count=("frame_index", "count"),
+    ).reset_index()
+    return grouped.sort_values("track_id").reset_index(drop=True)
