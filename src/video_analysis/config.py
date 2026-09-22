@@ -29,14 +29,22 @@ DEFAULT_SEGMENT_SECONDS = 60
 MAX_SEGMENT_SECONDS = 180
 MAX_UPLOAD_MB = 200
 
+# Zadana ulazna rezolucija za YOLO (imgsz). Ultralytics zadano koristi 640
+# kad se ne postavi eksplicitno - za široke/panoramske kadrove (npr.
+# 3840px) to smanjuje sliku ~6x i gubi vecinu udaljenih igraca. 1280 je
+# evidencijski odabran nakon dijagnostike na stvarnoj snimci (vidi
+# src/video_analysis/diagnostics.py i docs/video_analysis.md) - nije
+# proizvoljna promjena.
+DEFAULT_IMGSZ = 1280
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / "data"
 VIDEOS_DIR = DATA_DIR / "videos"
 RUNS_DIR = DATA_DIR / "video_runs"
 MODELS_DIR = DATA_DIR / "models"
 
-CSV_SCHEMA_VERSION = "1.0"
-METADATA_SCHEMA_VERSION = "1.1"  # 1.1: dodan output_video_web_path/video_web_error (H.264 pregled)
+CSV_SCHEMA_VERSION = "1.1"  # 1.1: dodan roi_excluded (poligonalni ROI filtar, vidljivo evidentiran, ne brise redak)
+METADATA_SCHEMA_VERSION = "1.2"  # 1.2: dodani imgsz, roi_polygon, roi_tolerance_px
 
 CSV_COLUMNS = [
     "run_id",
@@ -53,6 +61,7 @@ CSV_COLUMNS = [
     "foot_x_px",
     "foot_y_px",
     "observed",
+    "roi_excluded",
 ]
 
 
@@ -65,9 +74,12 @@ class ProcessingConfig:
     confidence_threshold: float = 0.25
     device: str = "cpu"  # "cpu" ili "0" (prvi CUDA uređaj), postavlja UI prema dostupnosti
     person_class_id: int = PERSON_CLASS_ID
+    imgsz: int = DEFAULT_IMGSZ  # ulazna rezolucija za YOLO; vidi napomenu kod DEFAULT_IMGSZ
     segment_start_s: float = 0.0
     segment_duration_s: float = DEFAULT_SEGMENT_SECONDS
-    roi: tuple[int, int, int, int] | None = None  # (x, y, w, h) u pikselima izvorne rezolucije
+    roi: tuple[int, int, int, int] | None = None  # (x, y, w, h) u pikselima izvorne rezolucije - crop PRIJE detekcije
+    roi_polygon: tuple[tuple[int, int], ...] | None = None  # vrhovi poligona u pikselima izvorne rezolucije - filtar NAKON detekcije
+    roi_tolerance_px: float = 0.0  # dopustena udaljenost izvan poligona (uz liniju terena) prije nego se tocka smatra izvan
     trail_length: int = 20  # broj proslih tocaka u kratkom tragu na videu
     weights_path: str | None = None  # eksplicitna lokalna putanja do tezina, ako preuzimanje ne uspije
 

@@ -176,13 +176,20 @@ def process_video(
                 _to_source_space(det, resolved_config.roi) for det in raw_detections
             ]
 
-            annotated = visualization.draw_detections(source_frame.frame_bgr, source_space_detections, trails)
+            roi_excluded_flags = [
+                _is_roi_excluded(det, resolved_config.roi_polygon, resolved_config.roi_tolerance_px)
+                for det in source_space_detections
+            ]
+            dets_for_drawing = [
+                det for det, excluded in zip(source_space_detections, roi_excluded_flags) if not excluded
+            ]
+            annotated = visualization.draw_detections(source_frame.frame_bgr, dets_for_drawing, trails)
             assert writer is not None
             writer.write(annotated)
 
             if source_space_detections:
                 frames_with_detections += 1
-            for det in source_space_detections:
+            for det, roi_excluded in zip(source_space_detections, roi_excluded_flags):
                 if det.track_id is None:
                     continue
                 foot_x, foot_y = visualization.foot_point(det.bbox_xyxy)
@@ -199,6 +206,7 @@ def process_video(
                     "foot_x_px": round(foot_x, 2),
                     "foot_y_px": round(foot_y, 2),
                     "observed": True,
+                    "roi_excluded": roi_excluded,
                 })
 
             frames_processed += 1
@@ -246,10 +254,13 @@ def process_video(
         segment_start_s=start_s,
         segment_duration_s=duration_s,
         roi=list(resolved_config.roi) if resolved_config.roi else None,
+        roi_polygon=[list(pt) for pt in resolved_config.roi_polygon] if resolved_config.roi_polygon else None,
+        roi_tolerance_px=resolved_config.roi_tolerance_px,
         model_name=resolved_config.model_name,
         weights_path=str(getattr(tracker, "weights_path", resolved_config.weights_path or resolved_config.model_name)),
         tracker_config=resolved_config.tracker_config,
         confidence_threshold=resolved_config.confidence_threshold,
+        imgsz=resolved_config.imgsz,
         device=resolved_config.device,
         dependency_versions=_dependency_versions(),
         frames_processed=frames_processed,
@@ -286,3 +297,20 @@ def _to_source_space(det: tracking.Detection, roi) -> tracking.Detection:
         return det
     mapped_bbox = video_io.roi_to_source_bbox(det.bbox_xyxy, roi)
     return replace(det, bbox_xyxy=mapped_bbox)
+
+
+def _is_roi_excluded(
+    det: tracking.Detection,
+    roi_polygon: tuple[tuple[int, int], ...] | None,
+    roi_tolerance_px: float,
+) -> bool:
+    """Je li detekcija izvan poligonalnog ROI-ja (npr. izvan granice terena).
+
+    Bez postavljenog poligona nista se ne filtrira. Test koristi tocku
+    stopala (donja sredina bbox-a), ne centar boxa - ta je najbliza
+    stvarnom kontaktu s tlom.
+    """
+    if roi_polygon is None:
+        return False
+    foot_xy = visualization.foot_point(det.bbox_xyxy)
+    return not video_io.point_in_polygon_with_tolerance(foot_xy, roi_polygon, roi_tolerance_px)

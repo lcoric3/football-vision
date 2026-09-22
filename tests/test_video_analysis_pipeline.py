@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from video_analysis import pipeline, tracking, video_io
-from video_analysis.config import ProcessingConfig
+from video_analysis.config import DEFAULT_IMGSZ, ProcessingConfig
 
 
 class _NoDetectionsTracker:
@@ -154,3 +154,87 @@ def test_process_video_invalid_segment_start(synthetic_video: Path, tmp_path: Pa
 
     assert result.status == "invalid_video"
     assert result.error_message is not None
+
+
+def test_process_video_passes_imgsz_to_model_loader(synthetic_video: Path, tmp_path: Path):
+    """Regresija za rupe u detekciji na sirokim kadrovima: config.imgsz mora
+    stvarno stici do trackera (vidi tracking.YoloByteTrackTracker.track),
+    ne samo postojati u ProcessingConfig bez ikakvog efekta."""
+    seen_imgsz: list[int] = []
+
+    def recording_loader(config, models_dir):
+        seen_imgsz.append(config.imgsz)
+        return _no_detections_loader(config, models_dir)
+
+    config_default = ProcessingConfig(segment_start_s=0.0, segment_duration_s=0.5)
+    pipeline.process_video(
+        synthetic_video, config_default, model_loader=recording_loader,
+        models_dir=tmp_path / "models", runs_dir=tmp_path / "runs_a",
+    )
+    assert seen_imgsz[-1] == DEFAULT_IMGSZ
+
+    config_custom = ProcessingConfig(segment_start_s=0.0, segment_duration_s=0.5, imgsz=960)
+    pipeline.process_video(
+        synthetic_video, config_custom, model_loader=recording_loader,
+        models_dir=tmp_path / "models", runs_dir=tmp_path / "runs_b",
+    )
+    assert seen_imgsz[-1] == 960
+
+
+class _SingleFixedDetectionTracker:
+    """Uvijek vraca jednu detekciju s istim track ID-om i fiksnom tockom stopala."""
+
+    def track(self, frame_bgr):
+        return [
+            tracking.Detection(
+                track_id=1,
+                class_id=0,
+                class_name="person",
+                confidence=0.9,
+                bbox_xyxy=(5.0, 5.0, 15.0, 15.0),  # foot point (donja sredina) = (10, 15)
+            )
+        ]
+
+
+def _fixed_detection_loader(config, models_dir):
+    return _SingleFixedDetectionTracker()
+
+
+def test_process_video_roi_polygon_excludes_outside_detections_but_keeps_row(
+    synthetic_video: Path, tmp_path: Path
+):
+    """Poligonalni ROI ne smije tiho izbaciti redak iz CSV-a - mora ga
+    zadrzati uz roi_excluded=True, tako da je razlog filtriranja provjerljiv."""
+    # Poligon pokriva samo desnu polovicu 64x48 sintetickog kadra; foot point
+    # detekcije (10, 15) je u lijevoj polovici, dakle izvan poligona.
+    polygon = ((32, 0), (64, 0), (64, 48), (32, 48))
+    config = ProcessingConfig(
+        segment_start_s=0.0, segment_duration_s=0.3, roi_polygon=polygon, roi_tolerance_px=0.0,
+    )
+
+    result = pipeline.process_video(
+        synthetic_video, config, model_loader=_fixed_detection_loader,
+        models_dir=tmp_path / "models", runs_dir=tmp_path / "runs",
+    )
+
+    assert not result.tracks_df.empty
+    assert set(result.tracks_df["roi_excluded"].unique()) == {True}
+    # Redak ostaje u punom CSV-u (evidentiran, ne obrisan) - samo zadani
+    # (filtrirani) pogled preko build_track_summary ga izostavlja.
+    assert result.track_summary_df.empty
+
+
+def test_process_video_roi_polygon_keeps_inside_detections(synthetic_video: Path, tmp_path: Path):
+    polygon = ((0, 0), (64, 0), (64, 48), (0, 48))  # cijeli kadar
+    config = ProcessingConfig(
+        segment_start_s=0.0, segment_duration_s=0.3, roi_polygon=polygon, roi_tolerance_px=0.0,
+    )
+
+    result = pipeline.process_video(
+        synthetic_video, config, model_loader=_fixed_detection_loader,
+        models_dir=tmp_path / "models", runs_dir=tmp_path / "runs",
+    )
+
+    assert not result.tracks_df.empty
+    assert set(result.tracks_df["roi_excluded"].unique()) == {False}
+    assert not result.track_summary_df.empty

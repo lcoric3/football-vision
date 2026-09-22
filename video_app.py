@@ -12,6 +12,7 @@ Vise detalja u docs/video_analysis.md.
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -22,8 +23,9 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from video_analysis import pipeline, video_io, visualization  # noqa: E402
+from video_analysis import corrections, pipeline, rerender, video_io, visualization  # noqa: E402
 from video_analysis.config import (  # noqa: E402
+    DEFAULT_IMGSZ,
     DEFAULT_SEGMENT_SECONDS,
     MAX_SEGMENT_SECONDS,
     MAX_UPLOAD_MB,
@@ -167,13 +169,22 @@ def main() -> None:
             help=f"Prva verzija obraduje najvise {MAX_SEGMENT_SECONDS}s po pokretanju.",
         )
 
-    use_roi = st.checkbox(
-        "Ogranici podrucje analize (ROI)",
-        value=False,
-        help="Bez ovoga detektiraju se sve osobe u kadru, ukljucujuci suce, trenere i osobe uz teren.",
+    roi_mode = st.radio(
+        "ROI oblik",
+        ["Bez ROI-ja", "Pravokutnik", "Poligon (granica terena)"],
+        horizontal=True,
+        help=(
+            "Pravokutnik izrezuje kadar PRIJE detekcije (najjednostavnije). Poligon prati "
+            "vidljivu granicu terena i filtrira NAKON detekcije po tocki stopala - korisno da "
+            "iskljucis osobe uz teren (npr. pomocnog suca), ali ne razlikuje glavnog suca "
+            "unutar terena od igraca. Poligon vrijedi samo za ovaj isjecak - ako se kamera "
+            "pomakne/zumira unutar isjecka, oznaci ponovno."
+        ),
     )
     roi = None
-    if use_roi:
+    roi_polygon = None
+    roi_tolerance_px = 0.0
+    if roi_mode == "Pravokutnik":
         st.caption("Podrucje interesa u pikselima izvorne rezolucije (x, y, sirina, visina).")
         r1, r2, r3, r4 = st.columns(4)
         roi_x = r1.number_input("x", min_value=0, max_value=max(0, meta.width - 1), value=0)
@@ -181,6 +192,42 @@ def main() -> None:
         roi_w = r3.number_input("sirina", min_value=1, max_value=meta.width, value=meta.width)
         roi_h = r4.number_input("visina", min_value=1, max_value=meta.height, value=meta.height)
         roi = (int(roi_x), int(roi_y), int(roi_w), int(roi_h))
+    elif roi_mode == "Poligon (granica terena)":
+        st.caption(
+            "Vrhovi poligona u pikselima izvorne rezolucije, jedan par 'x,y' po retku, "
+            "redoslijedom uz obod terena (najmanje 3 tocke)."
+        )
+        polygon_text = st.text_area(
+            "Vrhovi poligona", value="", height=120, placeholder="0,300\n1920,300\n1920,1080\n0,1080",
+        )
+        roi_tolerance_px = float(st.number_input(
+            "Tolerancija uz liniju (px)", min_value=0.0, max_value=200.0, value=15.0, step=5.0,
+            help="Koliko piksela izvan poligona tocka stopala smije biti, a da se i dalje racuna kao 'na terenu' (aut-linija, golman).",
+        ))
+        parsed_points: list[tuple[int, int]] = []
+        parse_error: str | None = None
+        for line in polygon_text.strip().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                x_str, y_str = line.split(",")
+                parsed_points.append((int(float(x_str)), int(float(y_str))))
+            except ValueError:
+                parse_error = f"Redak '{line}' nije oblika 'x,y'."
+                break
+        if parse_error:
+            st.error(parse_error)
+        elif len(parsed_points) >= 3:
+            roi_polygon = tuple(parsed_points)
+            try:
+                preview_frame = video_io.get_preview_frame(video_path, at_s=float(start_s))
+                overlay = video_io.draw_polygon_preview(preview_frame, roi_polygon)
+                st.image(overlay[:, :, ::-1], caption="Pregled poligona na stvarnom kadru", width=480)
+            except video_io.VideoOpenError as exc:
+                st.warning(f"Pregled poligona nije uspio: {exc}")
+        elif parsed_points:
+            st.warning("Poligon treba barem 3 tocke.")
     else:
         st.caption("ROI nije ukljucen - detektiraju se sve osobe u kadru, ukljucujuci suce i osobe uz teren.")
 
@@ -189,10 +236,25 @@ def main() -> None:
 
     confidence = st.slider("Prag pouzdanosti detekcije", min_value=0.1, max_value=0.9, value=0.25, step=0.05)
 
+    imgsz = st.selectbox(
+        "Ulazna rezolucija za YOLO (imgsz)",
+        options=[640, 960, 1280],
+        index=[640, 960, 1280].index(DEFAULT_IMGSZ),
+        help=(
+            "Zadano YOLO smanjuje kadar na 640px prije detekcije - za siroke/panoramske snimke "
+            "(npr. 3840px) to udaljene igrace svede na nekoliko piksela i detekcija ih promasi. "
+            "Veca vrijednost zadrzava vise detalja, ali obraduje sporije. Izmjereno na ovom "
+            "projektu: vidi docs/video_analysis.md, odjeljak o imgsz."
+        ),
+    )
+
     config = ProcessingConfig(
         segment_start_s=float(start_s),
         segment_duration_s=float(duration_s),
         roi=roi,
+        roi_polygon=roi_polygon,
+        roi_tolerance_px=roi_tolerance_px,
+        imgsz=int(imgsz),
         device=device,
         confidence_threshold=float(confidence),
     )
@@ -265,19 +327,122 @@ def main() -> None:
                 "ispravna i potpuna - preuzmi je gumbom iznad i otvori lokalnim playerom (VLC)."
             )
 
-    if not result.track_summary_df.empty:
+    if not result.tracks_df.empty:
+        corrections_df = corrections.load_corrections(result.run_dir)
+        effective_df = corrections.apply_corrections(result.tracks_df, corrections_df)
+        if "roi_excluded" in effective_df.columns:
+            roi_mask = effective_df["roi_excluded"].fillna(False).astype(bool)
+            effective_df.loc[roi_mask, "excluded"] = True
+            effective_df.loc[roi_mask & effective_df["exclusion_reason"].isna(), "exclusion_reason"] = "roi"
+
+        full_summary = (
+            effective_df.groupby("track_id")
+            .agg(
+                first_seen_s=("timestamp_s", "min"),
+                last_seen_s=("timestamp_s", "max"),
+                frame_count=("frame_index", "count"),
+                iskljuceno_kadrova=("excluded", "sum"),
+            )
+            .reset_index()
+        )
+        full_summary["prikazano_u_videu_kadrova"] = full_summary["frame_count"] - full_summary["iskljuceno_kadrova"]
+        reasons = effective_df.groupby("track_id")["exclusion_reason"].apply(
+            lambda s: ", ".join(sorted(set(s.dropna()))) or "-"
+        )
+        full_summary = full_summary.merge(reasons.rename("razlog_iskljucenja"), on="track_id")
+
         st.subheader("Privremeni track ID-ovi")
         st.caption(
             "Broj redaka NIJE broj stvarnih igraca - moze ukljucivati suce, trenere, "
-            "osobe uz teren i fragmentirane ID-ove nakon prekida praćenja."
+            "osobe uz teren i fragmentirane ID-ove nakon prekida praćenja. "
+            "'iskljuceno_kadrova'/'razlog_iskljucenja' pokazuju sto je filtrirano i zasto "
+            "('roi' = poligonalni ROI, 'sudac'/'iskljuceno' = rucna korekcija) - redak ostaje "
+            "u sirovom CSV-u, samo je izostavljen iz zadanog prikaza/videa."
         )
-        st.dataframe(result.track_summary_df, width="stretch")
+        st.dataframe(full_summary, width="stretch")
 
-        track_ids = result.track_summary_df["track_id"].tolist()
+        track_ids = full_summary["track_id"].tolist()
         selected_track = st.selectbox("Odaberi track ID za prikaz putanje", track_ids)
         if selected_track is not None:
             fig = visualization.plot_trajectory(result.tracks_df, int(selected_track))
             st.pyplot(fig)
+
+        # --- Rucne korekcije (npr. oznaci pomocnog suca) ---------------------
+        st.subheader("Oznaci trag (npr. sudac) — vrijedi samo za ovu obradu")
+        st.caption(
+            "Korekcija se veze uz run_id + track_id, ne uz sam broj ID-a - track ID-ovi nisu "
+            "stabilni izmedu obrada. Izvorni tracks.csv ostaje netaknut; korekcija ide u "
+            "zaseban corrections.csv u istoj mapi obrade."
+        )
+        cc1, cc2, cc3 = st.columns(3)
+        corr_track = cc1.selectbox("track_id za oznaciti", track_ids, key="corr_track_select")
+        corr_label_choice = cc2.selectbox(
+            "Oznaka", ["sudac", "iskljuceno", "igrac (ponisti oznaku)"], key="corr_label_select"
+        )
+        corr_use_range = cc3.checkbox("Ogranici na vremenski raspon", value=False, key="corr_use_range")
+        corr_start_s = None
+        corr_end_s = None
+        if corr_use_range:
+            cr1, cr2 = st.columns(2)
+            corr_start_s = float(cr1.number_input("Od (s)", min_value=0.0, value=0.0, key="corr_start_s"))
+            corr_end_s = float(cr2.number_input("Do (s)", min_value=0.0, value=float(result.segment_duration_s), key="corr_end_s"))
+
+        if st.button("Spremi korekciju"):
+            label_value = "igrac" if corr_label_choice.startswith("igrac") else corr_label_choice
+            try:
+                correction = corrections.TrackCorrection(
+                    run_id=result.run_id,
+                    segment_id=pipeline.SEGMENT_ID,
+                    track_id=int(corr_track),
+                    label=label_value,
+                    start_s=corr_start_s,
+                    end_s=corr_end_s,
+                )
+                corrections.append_correction(result.run_dir, correction)
+                st.success(f"Korekcija spremljena za track_id={corr_track} ({label_value}).")
+                st.rerun()
+            except ValueError as exc:
+                st.error(f"Korekcija nije valjana: {exc}")
+
+        if not corrections_df.empty:
+            st.caption("Postojece korekcije za ovu obradu:")
+            st.dataframe(corrections_df, width="stretch")
+
+        # --- Ponovno iscrtavanje videa s korekcijama (bez ponovnog inferencea) ---
+        st.subheader("Video s korekcijama")
+        excluded_now = bool(effective_df["excluded"].any())
+        if not excluded_now:
+            st.caption("Nema aktivnih iskljucenja - annotated.mp4 vec prikazuje sve tragove.")
+        else:
+            st.caption(
+                "annotated.mp4 (izvorni zapis obrade) OSTAJE NEPROMIJENJEN. Ovaj gumb cita "
+                "izvorne kadrove i vec spremljene detekcije iz tracks.csv (bez ponovnog "
+                "pokretanja YOLO/ByteTrack) i pise ZASEBNU datoteku annotated_corrected.mp4 "
+                "koja izostavlja oznacene tragove."
+            )
+            if st.button("Ponovno iscrtaj video s korekcijama"):
+                run_meta = {}
+                if result.metadata_path and result.metadata_path.exists():
+                    run_meta = json.loads(result.metadata_path.read_text(encoding="utf-8"))
+                source_for_rerender = Path(run_meta.get("source_video_path", str(video_path)))
+                visible_df = effective_df[~effective_df["excluded"]]
+                corrected_path = result.run_dir / "annotated_corrected.mp4"
+                try:
+                    with st.spinner("Ponovno iscrtavanje (bez ponovnog inferencea)..."):
+                        rerender.rerender_annotated_video(
+                            source_for_rerender, visible_df, result.segment_start_s,
+                            result.segment_duration_s, corrected_path,
+                        )
+                    st.success(f"Korigirani video spremljen: {corrected_path}")
+                    corrected_web_path = result.run_dir / "annotated_corrected_web.mp4"
+                    try:
+                        video_io.transcode_to_browser_mp4(corrected_path, corrected_web_path)
+                        st.video(str(corrected_web_path))
+                        st.caption("Pregled korigiranog videa (H.264 kopija) - annotated.mp4 iznad je i dalje izvorni, neizmijenjeni prikaz.")
+                    except video_io.TranscodeError as exc:
+                        st.warning(f"H.264 pregled korigiranog videa nije uspio: {exc}")
+                except rerender.RerenderError as exc:
+                    st.error(str(exc))
     elif result.status == "success":
         st.info("Nema zabiljezenih track ID-ova u ovom isjecku.")
 

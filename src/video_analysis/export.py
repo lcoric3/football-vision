@@ -58,10 +58,13 @@ class RunMetadata:
     segment_start_s: float
     segment_duration_s: float
     roi: list[int] | None
+    roi_polygon: list[list[int]] | None  # vrhovi poligonalnog ROI-ja, ili None ako nije koristen
+    roi_tolerance_px: float
     model_name: str
     weights_path: str
     tracker_config: str
     confidence_threshold: float
+    imgsz: int  # ulazna rezolucija proslijedjena YOLO modelu
     device: str
     dependency_versions: dict[str, str]
     frames_processed: int
@@ -82,12 +85,22 @@ def write_metadata_json(metadata: RunMetadata, path: Path) -> None:
         json.dump(metadata.to_dict(), f, ensure_ascii=False, indent=2)
 
 
-def build_track_summary(df: pd.DataFrame) -> pd.DataFrame:
+def build_track_summary(df: pd.DataFrame, include_roi_excluded: bool = False) -> pd.DataFrame:
     """Popis privremenih track ID-ova s vremenom prve/zadnje detekcije i brojem kadrova.
+
+    Prema zadanom izostavlja retke izvan poligonalnog ROI-ja
+    (`roi_excluded=True`) - to je pogled za prikaz, izvorni `df` (npr.
+    ucitan iz tracks.csv) ostaje netaknut. `include_roi_excluded=True`
+    vraca sirovi pregled bez tog filtriranja (npr. za dijagnostiku).
 
     Napomena: broj redaka ovdje NIJE broj stvarnih igraca (moze ukljucivati
     suce, trenere ili osobe uz teren, te fragmentirane ID-ove).
     """
+    if df.empty:
+        return pd.DataFrame(columns=["track_id", "first_seen_s", "last_seen_s", "frame_count"])
+
+    if not include_roi_excluded and "roi_excluded" in df.columns:
+        df = df[~df["roi_excluded"].fillna(False).astype(bool)]
     if df.empty:
         return pd.DataFrame(columns=["track_id", "first_seen_s", "last_seen_s", "frame_count"])
 

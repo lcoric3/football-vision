@@ -166,10 +166,17 @@ Svaka obrada dobiva jedinstveni `run_id` i zasebnu mapu
   ako su detekcije zapisane.
 - `tracks.csv` — stupci: `run_id, segment_id, frame_index, timestamp_s,
   track_id, class_name, confidence, x1, y1, x2, y2, foot_x_px, foot_y_px,
-  observed`. Koordinate su u **izvornoj dekodiranoj rezoluciji** videa.
-  `frame_index`/`timestamp_s` odnose se na izvorni video (ne na isječak).
-  `observed=True` za svaki redak — prva verzija ne interpolira niti
-  predviđa pozicije.
+  observed, roi_excluded`. Koordinate su u **izvornoj dekodiranoj
+  rezoluciji** videa. `frame_index`/`timestamp_s` odnose se na izvorni
+  video (ne na isječak). `observed=True` za svaki redak — prva verzija ne
+  interpolira niti predviđa pozicije. `roi_excluded=True` znači da je tocka
+  stopala te detekcije bila izvan postavljenog poligonalnog ROI-ja (vidi
+  9a) — **redak ostaje u CSV-u** radi provjerljivosti, samo je izostavljen
+  iz zadanog prikaza (tablica/graf/video).
+- `corrections.csv` (ako postoji) — ručne korekcije po track ID-u (npr.
+  "ovo je sudac"), zaseban zapis koji **ne mijenja** `tracks.csv`. Stupci:
+  `run_id, segment_id, track_id, label, start_s, end_s, created_at, note`.
+  Vidi 9b.
 - `metadata.json` — verzija sheme, izvorni video, rezolucija, FPS/timebase
   način, interval obrade, model, verzije ovisnosti, tracker postavke,
   uređaj, broj obrađenih kadrova, status i putanje izlaznih datoteka.
@@ -178,12 +185,80 @@ Svaka obrada dobiva jedinstveni `run_id` i zasebnu mapu
 globalni identifikator igrača i ne jamči isti identitet nakon prekida
 praćenja (npr. preklapanja igrača).
 
+## 9a. Ulazna rezolucija (imgsz) — zasto je vazna za sirok kadar
+
+YOLO zadano smanjuje ulazni kadar na `640` piksela prije detekcije ako se
+`imgsz` ne postavi eksplicitno. Za širokokutne/panoramske snimke (npr.
+3840px širine, spojeni dual-fisheye kadar cijelog terena) to udaljene
+igrače svede na svega nekoliko piksela, pa ih detektor jednostavno ne
+prijavljuje — cak i kad su vizualno jasno vidljivi. Ovo je bio **primarni
+uzrok** rupa u praćenju na stvarnoj testnoj snimci (izmjereno direktnom
+usporedbom `model.predict()` na istim kadrovima, vidi
+`src/video_analysis/diagnostics.py`):
+
+| t (s) | imgsz 640 | imgsz 1280 |
+|---|---|---|
+| 15 | 0 detekcija | 6 detekcija |
+| 25 | 0 detekcija | 9 detekcija |
+| 35 | 0 detekcija | 4 detekcije |
+
+Zadana vrijednost je sada `imgsz=1280` (`ProcessingConfig.imgsz`,
+podesivo u sučelju). Cijena: obrada je oko 20-25% sporija po kadru
+(izmjereno na stvarnoj snimci: ~74ms → ~91ms po kadru na CPU-u), sto je
+zanemarivo naspram gubitka vecine detekcija.
+
+## 9b. Ručno isključivanje traga (npr. sudac)
+
+Detektor klase "person" ne razlikuje igrača od suca/trenera/osobe uz teren
+— to zahtijeva ručnu odluku ili poligonalni ROI (9c). U sučelju, nakon
+obrade: odaberi `track_id`, označi ga kao "Sudac" ili "Isključeno", spremi.
+Korekcija se veže uz `run_id + track_id` (opcionalno vremenski raspon), **ne
+globalno uz sam broj ID-a** — ID-ovi se ne prenose između obrada. Tablica i
+graf odmah koriste filtrirani prikaz; gumb "Ponovno iscrtaj video s
+korekcijama" generira **zasebnu** `annotated_corrected.mp4` iz već
+spremljenih detekcija u `tracks.csv` (bez ponovnog pokretanja
+YOLO/ByteTracka) — izvorni `annotated.mp4` ostaje nepromijenjen.
+
+## 9c. Poligonalni ROI (granica terena)
+
+Uz postojeći pravokutni ROI (crop prije detekcije), sučelje nudi i
+jednostavan poligonalni ROI: unos vrhova poligona (x,y po retku) koji prati
+vidljivu granicu terena, s podesivom tolerancijom u pikselima (da igrači na
+aut-liniji/golmani na golovoj liniji ne budu pogrešno izbačeni). Filtrira
+se PO DETEKCIJI (točka stopala), NAKON detekcije — izbačene detekcije
+ostaju u `tracks.csv` s `roi_excluded=True` radi provjerljivosti.
+
+Ograničenja: poligon ne razlikuje glavnog suca UNUTAR terena od igrača —
+isključuje samo osobe izvan poligona (npr. pomoćnog suca na liniji).
+Poligon vrijedi samo za isječak/obradu za koju je definiran; ništa se
+automatski ne prenosi u sljedeću obradu. Ako se kamera unutar isječka
+pomakne ili zumira, fiksni poligon više ne odgovara stvarnoj granici
+terena — potrebno je ponovno označavanje, ne postoji automatska detekcija
+promjene kadra.
+
+## 9d. Preostala neizvjesnost: stabilnost ID-ova
+
+Popravak `imgsz` rješava nestanak detekcija (glavni prijavljeni problem),
+ali track ID-ovi na ovoj snimci (noćna, širokokutna, dosta mali igrači)
+ostaju dijelom nestabilni — dulji ID-ovi lomе se nakon nekoliko sekundi.
+Dijagnosticirano: naš `confidence_threshold` (zadano 0.25) prosljeđuje se
+kao `conf` u `model.track()`, sto YOLO primjenjuje PRIJE nego detekcije
+uopce stignu do ByteTracka — time je ByteTrackov `track_low_thresh: 0.1`
+(drugostupanjsko povezivanje za slabije detekcije) trenutno neaktivan, jer
+nista ispod 0.25 nikad ne stigne do trackera. Probni test s nizim conf
+(0.1) na istom uzorku pokazao je blago poboljsanje (najduzi trag 191→222
+kadrova, broj ID-ova <3 kadra 21→15), ali ne potpuno rjesenje, i nije
+vizualno provjeren rizik laznih detekcija pri nizem pragu — **nije
+promijenjen zadani prag** dok se to ne provjeri. Ovo ostaje otvoreno za
+sljedeci korak, ne za automatsko rjesenje povecanjem `track_buffer`.
+
 ## 8. Ograničenja prve verzije
 
 - Samo jedan neprekinuti isječak iz nepomične kamere po obradi (bez
   automatskog rješavanja TV rezova, zumiranja ili panorama-stitchinga).
 - Detektor prijavljuje sve osobe u kadru (sudac, treneri, osobe uz teren),
-  ne samo igrače — koristi ROI da ograničiš područje ako je to problem.
+  ne samo igrače — koristi pravokutni ili poligonalni ROI (9c), ili ručno
+  isključi trag nakon obrade (9b), da ograničiš rezultat.
 - Nema kalibracije terena, metara, km/h ni heatmapa (druga faza).
 - `confidence` je pouzdanost pojedine detekcije, **ne** procjena točnosti
   cijele putanje — aplikacija ne prikazuje izmišljeni ukupni postotak

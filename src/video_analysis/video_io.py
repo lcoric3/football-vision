@@ -172,6 +172,36 @@ def crop_to_roi(frame: np.ndarray, roi: tuple[int, int, int, int] | None) -> np.
     return frame[y : y + h, x : x + w]
 
 
+def point_in_polygon_with_tolerance(
+    point_xy: tuple[float, float],
+    polygon: tuple[tuple[int, int], ...],
+    tolerance_px: float = 0.0,
+) -> bool:
+    """Je li tocka unutar poligona, uz dopustenu udaljenost izvan ruba (tolerance_px).
+
+    Koristi `cv2.pointPolygonTest` koji vraca predznaceno rastojanje do ruba
+    poligona (pozitivno = unutra). Tolerancija dopusta da tocke tik uz liniju
+    terena (npr. igraci na aut-liniji, golmani na golovoj liniji) ne budu
+    pogresno izbaceni zbog piksela nesigurnosti bounding boxa.
+    """
+    if len(polygon) < 3:
+        raise ValueError("Poligon treba barem 3 vrha.")
+    contour = np.array(polygon, dtype=np.float32).reshape((-1, 1, 2))
+    distance = cv2.pointPolygonTest(contour, (float(point_xy[0]), float(point_xy[1])), True)
+    return distance >= -tolerance_px
+
+
+def draw_polygon_preview(frame_bgr: np.ndarray, polygon: tuple[tuple[int, int], ...]) -> np.ndarray:
+    """Nacrtaj obris poligona preko kadra, za pregled prije pokretanja obrade."""
+    annotated = frame_bgr.copy()
+    if len(polygon) >= 2:
+        points = np.array(polygon, dtype=np.int32).reshape((-1, 1, 2))
+        cv2.polylines(annotated, [points], isClosed=True, color=(0, 255, 255), thickness=3)
+    for x, y in polygon:
+        cv2.circle(annotated, (int(x), int(y)), 5, (0, 0, 255), -1)
+    return annotated
+
+
 def roi_to_source_bbox(bbox_xyxy: tuple[float, float, float, float], roi: tuple[int, int, int, int] | None) -> tuple[float, float, float, float]:
     """Vrati bbox (x1, y1, x2, y2) iz ROI/crop koordinata u izvorne koordinate kadra.
 

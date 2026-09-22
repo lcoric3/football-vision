@@ -15,7 +15,7 @@ from typing import Protocol
 
 import numpy as np
 
-from .config import ProcessingConfig
+from .config import PERSON_CLASS_ID, ProcessingConfig
 
 
 class ModelLoadError(RuntimeError):
@@ -35,6 +35,63 @@ class Tracker(Protocol):
     """Sucelje koje pipeline.py ocekuje - omogucuje ubacivanje lazne (stub) implementacije u testovima."""
 
     def track(self, frame_bgr: np.ndarray) -> list[Detection]: ...
+
+
+def _results_to_detections(result) -> list[Detection]:
+    """Pretvori jedan Ultralytics `Results` objekt u listu `Detection`.
+
+    Zajednicko za `YoloByteTrackTracker.track()` (persist=True, dodijeljeni
+    track ID-ovi) i `predict_detections()` (bez trackera, track_id uvijek None).
+    """
+    boxes = result.boxes
+    if boxes is None or len(boxes) == 0:
+        return []
+
+    names = result.names
+    xyxy = boxes.xyxy.cpu().numpy()
+    conf = boxes.conf.cpu().numpy()
+    cls = boxes.cls.cpu().numpy()
+    track_ids = boxes.id.cpu().numpy() if boxes.id is not None else [None] * len(xyxy)
+
+    detections: list[Detection] = []
+    for i in range(len(xyxy)):
+        class_id = int(cls[i])
+        tid = track_ids[i]
+        detections.append(
+            Detection(
+                track_id=int(tid) if tid is not None else None,
+                class_id=class_id,
+                class_name=str(names.get(class_id, str(class_id))),
+                confidence=float(conf[i]),
+                bbox_xyxy=(float(xyxy[i][0]), float(xyxy[i][1]), float(xyxy[i][2]), float(xyxy[i][3])),
+            )
+        )
+    return detections
+
+
+def predict_detections(
+    model,
+    frame_bgr: np.ndarray,
+    imgsz: int,
+    conf: float,
+    person_class_id: int = PERSON_CLASS_ID,
+    device: str = "cpu",
+):
+    """Izoliran `model.predict()` poziv (BEZ trackera/perzistentnog stanja).
+
+    Koristi se iskljucivo za dijagnostiku (usporedba imgsz/modela na
+    pojedinacnim kadrovima) - nikad ne smije zamijeniti `YoloByteTrackTracker.
+    track()` u glavnom pipelineu jer ne dodjeljuje track ID-ove.
+    """
+    results = model.predict(
+        frame_bgr,
+        imgsz=imgsz,
+        classes=[person_class_id],
+        conf=conf,
+        device=device,
+        verbose=False,
+    )
+    return _results_to_detections(results[0])
 
 
 class YoloByteTrackTracker:
@@ -61,34 +118,11 @@ class YoloByteTrackTracker:
             tracker=self._config.tracker_config,
             classes=[self._config.person_class_id],
             conf=self._config.confidence_threshold,
+            imgsz=self._config.imgsz,
             device=self._config.device,
             verbose=False,
         )
-        result = results[0]
-        boxes = result.boxes
-        if boxes is None or len(boxes) == 0:
-            return []
-
-        names = result.names
-        detections: list[Detection] = []
-        xyxy = boxes.xyxy.cpu().numpy()
-        conf = boxes.conf.cpu().numpy()
-        cls = boxes.cls.cpu().numpy()
-        track_ids = boxes.id.cpu().numpy() if boxes.id is not None else [None] * len(xyxy)
-
-        for i in range(len(xyxy)):
-            class_id = int(cls[i])
-            tid = track_ids[i]
-            detections.append(
-                Detection(
-                    track_id=int(tid) if tid is not None else None,
-                    class_id=class_id,
-                    class_name=str(names.get(class_id, str(class_id))),
-                    confidence=float(conf[i]),
-                    bbox_xyxy=(float(xyxy[i][0]), float(xyxy[i][1]), float(xyxy[i][2]), float(xyxy[i][3])),
-                )
-            )
-        return detections
+        return _results_to_detections(results[0])
 
 
 def resolve_weights_path(config: ProcessingConfig, models_dir: Path) -> Path:
