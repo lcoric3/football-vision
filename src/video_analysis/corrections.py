@@ -83,6 +83,8 @@ def append_correction(run_dir: Path, correction: TrackCorrection) -> pd.DataFram
 def apply_corrections(tracks_df: pd.DataFrame, corrections_df: pd.DataFrame) -> pd.DataFrame:
     """Vrati POGLED na `tracks_df` s dodanim `excluded`/`exclusion_reason` stupcima.
 
+    Korekcija se primjenjuje samo na retke istog `run_id`/`segment_id` (ako
+    `tracks_df` ima te stupce), nikad samo po broju ID-a.
     Ne mijenja `tracks_df` na mjestu (vraca kopiju). Za svaki track_id se
     korekcije primjenjuju redom upisa (kasniji upis nadjacava raniji za
     isti track_id/vremenski raspon) - zadnja oznaka "igrac" ponistava
@@ -97,6 +99,11 @@ def apply_corrections(tracks_df: pd.DataFrame, corrections_df: pd.DataFrame) -> 
 
     for _, corr in corrections_df.iterrows():
         track_mask = result["track_id"] == corr["track_id"]
+        # Isti broj ID-a u drugoj obradi/segmentu je DRUGA osoba - korekcija
+        # vrijedi samo za svoj run_id + segment_id.
+        for key in ("run_id", "segment_id"):
+            if key in result.columns and pd.notna(corr.get(key)):
+                track_mask &= result[key].astype(str) == str(corr[key])
         if pd.notna(corr.get("start_s")):
             track_mask &= result["timestamp_s"] >= float(corr["start_s"])
         if pd.notna(corr.get("end_s")):

@@ -1,0 +1,7 @@
+# Streamlit postavke projekta. Streamlit cita ovu datoteku samo kad se
+# `streamlit run video_app.py` pokrene IZ KORIJENA repozitorija; nakon
+# promjene ponovno pokreni server (Ctrl+C pa ponovno).
+
+[server]
+# Mora odgovarati MAX_UPLOAD_MB u src/video_analysis/config.py (u MB).
+maxUploadSize = 1024

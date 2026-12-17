@@ -238,3 +238,46 @@ def test_process_video_roi_polygon_keeps_inside_detections(synthetic_video: Path
     assert not result.tracks_df.empty
     assert set(result.tracks_df["roi_excluded"].unique()) == {False}
     assert not result.track_summary_df.empty
+
+
+class _EveryOtherFrameTracker:
+    """Detekcija na svakom drugom kadru; broji pozive kao pravi tracker (frame_id)."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def track(self, frame_bgr):
+        self.calls += 1
+        if self.calls % 2:
+            return []
+        return [tracking.Detection(track_id=1, class_id=0, class_name="person", confidence=0.9,
+                                   bbox_xyxy=(5.0, 5.0, 15.0, 15.0))]
+
+    def diagnostics(self):
+        return {"tracker_frame_id": self.calls}
+
+
+def test_process_video_without_rendering_logs_every_frame(synthetic_video: Path, tmp_path: Path):
+    """Za usporedbu trackera: bez videa, ali frames.csv ima SVE kadrove (i prazne),
+    tracker je pozvan za svaki kadar, a metadata biljezi efektivni tracker YAML."""
+    import json
+
+    import pandas as pd
+
+    config = ProcessingConfig(segment_start_s=0.0, segment_duration_s=1.0)
+    result = pipeline.process_video(
+        synthetic_video, config, model_loader=lambda c, m: _EveryOtherFrameTracker(),
+        models_dir=tmp_path / "models", runs_dir=tmp_path / "runs", render_video=False, run_id="run_X",
+    )
+    assert result.status == "success"
+    assert result.run_dir.name == "run_X"
+    assert result.video_path is None and not (result.run_dir / "annotated.mp4").exists()
+    frames = pd.read_csv(result.frames_csv_path)
+    assert len(frames) == result.frames_processed == 10
+    assert (frames["n_detections"] == 0).sum() == 5
+    assert result.tracker_diagnostics["tracker_frame_id"] == 10
+    meta = json.loads(result.metadata_path.read_text(encoding="utf-8"))
+    assert meta["tracker_settings"]["tracker_type"] == "bytetrack"
+    assert meta["render_video"] is False and meta["output_video_path"] is None
+    assert meta["first_frame_index"] == 0 and meta["last_frame_index"] == 9
+    assert meta["timing"]["frame_loop_s"] >= 0

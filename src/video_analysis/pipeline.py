@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import platform
 import sys
+import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -41,6 +41,9 @@ class RunResult:
     segment_start_s: float
     segment_duration_s: float
     warnings: list[str]
+    frames_csv_path: Path | None = None  # jedan redak po obradjenom kadru (i praznom) - za provjeru poravnanja
+    timing: dict | None = None
+    tracker_diagnostics: dict | None = None
 
 
 def _new_run_id() -> str:
@@ -95,14 +98,21 @@ def process_video(
     models_dir: Path = MODELS_DIR,
     runs_dir: Path = RUNS_DIR,
     progress_callback: ProgressCallback | None = None,
+    render_video: bool = True,
+    run_id: str | None = None,
 ) -> RunResult:
     """Provedi jednu obradu: detekcija + tracking + iscrtavanje + izvoz.
 
     Svaki poziv koristi svjeze ucitan model (preko `model_loader`), pa se
     stanje trackera ne dijeli izmedu poziva. Sredstva (citac/pisac videa) se
     oslobadaju cak i kad obrada zavrsi s greskom.
+
+    `render_video=False` preskace iscrtavanje i zapis oznacenog videa (npr.
+    za usporedbu trackera, gdje treba samo CSV) - detekcija, tracking i
+    izvoz CSV/JSON ostaju identicni. `run_id` omogucuje pozivatelju (npr.
+    compare_tracking.py) citljiv, unaprijed zadan naziv mape obrade.
     """
-    run_id = _new_run_id()
+    run_id = run_id or _new_run_id()
     empty_df = export.rows_to_dataframe([])
     warnings: list[str] = []
 
@@ -129,6 +139,7 @@ def process_video(
 
     resolved_config = replace(config, segment_start_s=start_s, segment_duration_s=duration_s)
 
+    t_load = time.perf_counter()
     try:
         tracker = model_loader(resolved_config, models_dir)
     except tracking.ModelLoadError as exc:
@@ -146,12 +157,15 @@ def process_video(
             segment_start_s=start_s, segment_duration_s=duration_s, warnings=warnings,
         )
 
+    model_load_s = time.perf_counter() - t_load
     run_dir = export.create_run_dir(run_id, runs_dir)
     video_path = export.output_video_path(run_dir)
     csv_path = export.output_csv_path(run_dir)
+    frames_csv_path = export.output_frames_csv_path(run_dir)
     metadata_path = export.output_metadata_path(run_dir)
 
     rows: list[dict] = []
+    frame_rows: list[dict] = []
     trails = visualization.TrailStore(max_len=resolved_config.trail_length)
     writer: video_io.SegmentVideoWriter | None = None
     frames_processed = 0
@@ -163,13 +177,17 @@ def process_video(
     if video_meta.fps_nominal > 0:
         estimated_total = int(duration_s * video_meta.fps_nominal)
 
+    t_loop = time.perf_counter()
     try:
         def on_open(width: int, height: int, fps_nominal: float) -> None:
             nonlocal writer
-            writer = video_io.SegmentVideoWriter(video_path, width, height, fps_nominal)
+            if render_video:
+                writer = video_io.SegmentVideoWriter(video_path, width, height, fps_nominal)
 
         for source_frame in video_io.iter_segment_frames(source_path, start_s, duration_s, on_open=on_open):
             detect_input = video_io.crop_to_roi(source_frame.frame_bgr, resolved_config.roi)
+            # Tracker se poziva za SVAKI kadar, i kad nema detekcija - inace bi
+            # izgubljeni tragovi "stajali" u vremenu (vidi tracker_diagnostics).
             raw_detections = tracker.track(detect_input)
 
             source_space_detections = [
@@ -183,12 +201,19 @@ def process_video(
             dets_for_drawing = [
                 det for det, excluded in zip(source_space_detections, roi_excluded_flags) if not excluded
             ]
-            annotated = visualization.draw_detections(source_frame.frame_bgr, dets_for_drawing, trails)
-            assert writer is not None
-            writer.write(annotated)
+            if render_video:
+                annotated = visualization.draw_detections(source_frame.frame_bgr, dets_for_drawing, trails)
+                assert writer is not None
+                writer.write(annotated)
 
             if source_space_detections:
                 frames_with_detections += 1
+            frame_rows.append({
+                "frame_index": source_frame.frame_index,
+                "timestamp_s": round(source_frame.timestamp_s, 6),
+                "n_detections": len(source_space_detections),
+                "n_with_track_id": sum(1 for d in source_space_detections if d.track_id is not None),
+            })
             for det, roi_excluded in zip(source_space_detections, roi_excluded_flags):
                 if det.track_id is None:
                     continue
@@ -225,14 +250,24 @@ def process_video(
     finally:
         if writer is not None:
             writer.release()
+    loop_s = time.perf_counter() - t_loop
 
     tracks_df = export.write_csv(rows, csv_path) if frames_processed > 0 else empty_df
+    if frames_processed > 0:
+        export.write_frames_csv(frame_rows, frames_csv_path)
     if frames_processed == 0 and video_path.exists():
         video_path.unlink(missing_ok=True)
 
+    tracker_diagnostics = tracker.diagnostics() if hasattr(tracker, "diagnostics") else None
+    try:
+        tracker_settings = tracking.load_tracker_settings(resolved_config.tracker_config)
+    except Exception as exc:  # npr. stub tracker u testovima s nepostojecim YAML-om
+        tracker_settings = {"error": str(exc)}
+
     video_web_path: Path | None = None
     video_web_error: str | None = None
-    if frames_processed > 0 and video_path.exists():
+    t_transcode = time.perf_counter()
+    if render_video and frames_processed > 0 and video_path.exists():
         candidate_web_path = export.output_video_web_path(run_dir)
         try:
             video_web_path = video_io.transcode_to_browser_mp4(video_path, candidate_web_path)
@@ -242,6 +277,14 @@ def process_video(
                 "Pregled u pregledniku nije dostupan (izvorni video je ispravno spremljen, "
                 f"preuzmi ga i otvori lokalnim playerom): {video_web_error}"
             )
+    timing = {
+        "model_load_s": round(model_load_s, 3),
+        # dekodiranje + YOLO + tracker + izrada redaka (+ iscrtavanje/zapis videa ako render_video)
+        "frame_loop_s": round(loop_s, 3),
+        "frame_loop_includes_rendering": bool(render_video),
+        "transcode_s": round(time.perf_counter() - t_transcode, 3),
+    }
+    video_written = render_video and frames_processed > 0 and video_path.exists()
 
     metadata = export.RunMetadata(
         schema_version=export.METADATA_SCHEMA_VERSION,
@@ -267,10 +310,17 @@ def process_video(
         frames_with_detections=frames_with_detections,
         status=status,
         error_message=error_message,
-        output_video_path=str(video_path) if frames_processed > 0 else None,
+        output_video_path=str(video_path) if video_written else None,
         output_csv_path=str(csv_path) if frames_processed > 0 else None,
         output_video_web_path=str(video_web_path) if video_web_path is not None else None,
         video_web_error=video_web_error,
+        output_frames_csv_path=str(frames_csv_path) if frames_processed > 0 else None,
+        first_frame_index=frame_rows[0]["frame_index"] if frame_rows else None,
+        last_frame_index=frame_rows[-1]["frame_index"] if frame_rows else None,
+        render_video=bool(render_video),
+        tracker_settings=tracker_settings,
+        tracker_diagnostics=tracker_diagnostics,
+        timing=timing,
     )
     export.write_metadata_json(metadata, metadata_path)
 
@@ -281,7 +331,7 @@ def process_video(
         error_message=error_message,
         tracks_df=tracks_df,
         track_summary_df=export.build_track_summary(tracks_df),
-        video_path=video_path if frames_processed > 0 else None,
+        video_path=video_path if video_written else None,
         video_web_path=video_web_path,
         csv_path=csv_path if frames_processed > 0 else None,
         metadata_path=metadata_path,
@@ -289,6 +339,9 @@ def process_video(
         segment_start_s=start_s,
         segment_duration_s=duration_s,
         warnings=warnings,
+        frames_csv_path=frames_csv_path if frames_processed > 0 else None,
+        timing=timing,
+        tracker_diagnostics=tracker_diagnostics,
     )
 
 

@@ -27,7 +27,9 @@ TRACKER_CONFIG_NAME = "bytetrack.yaml"
 
 DEFAULT_SEGMENT_SECONDS = 60
 MAX_SEGMENT_SECONDS = 180
-MAX_UPLOAD_MB = 200
+# Mora odgovarati `[server] maxUploadSize` u .streamlit/config.toml (Streamlit
+# odbija vece datoteke prije nego sto ih nas kod uopce vidi).
+MAX_UPLOAD_MB = 1024
 
 # Zadana ulazna rezolucija za YOLO (imgsz). Ultralytics zadano koristi 640
 # kad se ne postavi eksplicitno - za široke/panoramske kadrove (npr.
@@ -42,9 +44,11 @@ DATA_DIR = PROJECT_ROOT / "data"
 VIDEOS_DIR = DATA_DIR / "videos"
 RUNS_DIR = DATA_DIR / "video_runs"
 MODELS_DIR = DATA_DIR / "models"
+UPLOADS_DIR = VIDEOS_DIR / "uploads"
+APPLICATION_DIR = DATA_DIR / "application"  # privatni materijali (ne idu u Git)
 
 CSV_SCHEMA_VERSION = "1.1"  # 1.1: dodan roi_excluded (poligonalni ROI filtar, vidljivo evidentiran, ne brise redak)
-METADATA_SCHEMA_VERSION = "1.2"  # 1.2: dodani imgsz, roi_polygon, roi_tolerance_px
+METADATA_SCHEMA_VERSION = "1.3"  # 1.2: imgsz, roi_polygon, roi_tolerance_px; 1.3: frames.csv, tracker postavke/dijagnostika, timing
 
 CSV_COLUMNS = [
     "run_id",

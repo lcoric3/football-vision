@@ -6,7 +6,8 @@ Koristi se za potvrdu uzroka kad ID-ovi/detekcije nestaju u dijelu isjecka
 tracking povezivanju, ili naknadnom filtriranju/izvozu. Poziva iskljucivo
 `model.predict()`, nikad `model.track()` - dijagnosticki pozivi ne smiju
 promijeniti stanje aktivnog trackera obrade cije rezultate provjeravamo.
-Vidi Football_Vision_Igraci_Bez_Sudaca_Prompt.md, odjeljak 2.
+Razlog: `model.track()` dijeli stanje trackera unutar instance modela, pa bi
+dodatni pozivi umetnuli lazne kadrove u tijek pracenja i promijenili ID-ove.
 """
 
 from __future__ import annotations

@@ -2,6 +2,10 @@
 data/videos/
 data/video_runs/
 data/models/
+# privatni materijali za prijavu i demo video izveden iz snimke utakmice
+data/application/
+# Streamlit tajne (config.toml JE dio repozitorija, secrets.toml nikad)
+.streamlit/secrets.toml
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -184,3 +188,19 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+# lokalne arhive i patchevi (ne idu u Git)
+/f_vision.zip
+*.patch
+# povijesni razvojni materijali (lokalne kopije ostaju, ne idu u Git)
+/footbll_vison.zip
+/Football_Vision_*.md
+# arhive, tezine modela i video izvan data/ (sigurnosna mreza)
+*.zip
+*.pt
+*.pth
+*.onnx
+*.engine
+*.mp4
+*.mov
+*.avi
+*.mkv

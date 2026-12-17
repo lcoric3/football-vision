@@ -75,25 +75,49 @@ def draw_detections(frame_bgr: np.ndarray, detections: list[Detection], trails: 
     return annotated
 
 
+def trajectory_with_gaps(track_df: pd.DataFrame, track_id: int, max_frame_step: int = 1) -> pd.DataFrame:
+    """Tocke putanje jednog ID-a s NaN retkom na svakoj rupi u opazanjima.
+
+    Matplotlib prekida liniju na NaN vrijednostima, pa se dvije odvojene
+    dionice istog ID-a (npr. prije i poslije preklapanja) ne spajaju ravnom
+    crtom kao da je igrac stvarno opazen izmedju njih.
+    """
+    subset = track_df[track_df["track_id"] == track_id].sort_values("frame_index")
+    cols = ["frame_index", "foot_x_px", "foot_y_px"]
+    if subset.empty:
+        return pd.DataFrame(columns=cols)
+    pieces = []
+    prev = None
+    for _, row in subset[cols].iterrows():
+        if prev is not None and row["frame_index"] - prev > max_frame_step:
+            pieces.append({"frame_index": np.nan, "foot_x_px": np.nan, "foot_y_px": np.nan})
+        pieces.append(row.to_dict())
+        prev = row["frame_index"]
+    return pd.DataFrame(pieces, columns=cols)
+
+
 def plot_trajectory(track_df: pd.DataFrame, track_id: int):
     """Matplotlib graf putanje jednog track ID-a u koordinatama slike (px).
 
-    Os x raste udesno, os y raste prema dolje (kao slikovne koordinate),
-    sto se postize invertiranjem y-osi na grafu.
+    `track_df` treba biti VEC FILTRIRAN pogled (bez redaka iskljucenih ROI-jem
+    ili rucnom korekcijom). Linija se prekida gdje ID nije opazen (vidi
+    `trajectory_with_gaps`). Os x raste udesno, os y raste prema dolje (kao
+    slikovne koordinate), sto se postize invertiranjem y-osi na grafu.
     """
     import matplotlib.pyplot as plt
 
-    subset = track_df[track_df["track_id"] == track_id].sort_values("frame_index")
+    points = trajectory_with_gaps(track_df, track_id)
 
     fig, ax = plt.subplots(figsize=(5, 4))
-    if subset.empty:
+    if points.empty:
         ax.set_title(f"Nema podataka za track ID {track_id}")
         return fig
 
-    ax.plot(subset["foot_x_px"], subset["foot_y_px"], "-o", markersize=3, linewidth=1)
+    ax.plot(points["foot_x_px"], points["foot_y_px"], "-o", markersize=3, linewidth=1)
+    segments = int(points["frame_index"].isna().sum()) + 1
     ax.set_xlabel("x (piksel)")
     ax.set_ylabel("y (piksel)")
-    ax.set_title(f"Putanja - track ID {track_id} (koordinate slike)")
+    ax.set_title(f"Putanja - track ID {track_id} (koordinate slike, dionica: {segments})")
     ax.invert_yaxis()  # y raste prema dolje, kao u slici
     ax.set_aspect("equal", adjustable="box")
     ax.grid(True, linewidth=0.3)

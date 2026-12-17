@@ -35,6 +35,20 @@ def output_metadata_path(run_dir: Path) -> Path:
     return run_dir / "metadata.json"
 
 
+def output_frames_csv_path(run_dir: Path) -> Path:
+    """Jedan redak po obradjenom kadru (ukljucujuci kadrove bez detekcija)."""
+    return run_dir / "frames.csv"
+
+
+FRAMES_COLUMNS = ["frame_index", "timestamp_s", "n_detections", "n_with_track_id"]
+
+
+def write_frames_csv(rows: list[dict[str, Any]], path: Path) -> pd.DataFrame:
+    df = pd.DataFrame(rows, columns=FRAMES_COLUMNS)
+    df.to_csv(path, index=False)
+    return df
+
+
 def rows_to_dataframe(rows: list[dict[str, Any]]) -> pd.DataFrame:
     df = pd.DataFrame(rows, columns=CSV_COLUMNS)
     return df
@@ -75,6 +89,14 @@ class RunMetadata:
     output_csv_path: str | None
     output_video_web_path: str | None  # H.264 kopija za pregled u pregledniku; None ako pretvorba nije uspjela/dostupna
     video_web_error: str | None  # razlog ako output_video_web_path nije stvoren (npr. FFmpeg nedostupan)
+    # 1.3: polja za kontroliranu usporedbu trackera (compare_tracking.py)
+    output_frames_csv_path: str | None = None
+    first_frame_index: int | None = None
+    last_frame_index: int | None = None
+    render_video: bool = True
+    tracker_settings: dict[str, Any] | None = None  # efektivni YAML koji je Ultralytics ucitao
+    tracker_diagnostics: dict[str, Any] | None = None  # sto je tracker stvarno radio (koraci, ReID znacajke)
+    timing: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

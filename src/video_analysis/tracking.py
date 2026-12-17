@@ -2,8 +2,9 @@
 
 Svaki poziv `load_model()` stvara NOVU instancu Ultralytics modela, dakle
 i novo, prazno stanje trackera. Time se stanje trackera nikad ne dijeli
-između dviju obrada ili dviju korisničkih sesija (vidi zahtjev u
-Football_Vision_Claude_Code_Prompt.md, odjeljak D). Ne koristi
+između dviju obrada ili dviju korisničkih sesija: Ultralytics tracker pamti
+tragove unutar instance modela, pa bi dijeljeni model prenio ID-ove i
+Kalmanova stanja iz jedne snimke u drugu. Ne koristi
 `st.cache_resource` niti bilo koji drugi globalni cache za ovu funkciju.
 """
 
@@ -15,7 +16,7 @@ from typing import Protocol
 
 import numpy as np
 
-from .config import PERSON_CLASS_ID, ProcessingConfig
+from .config import PERSON_CLASS_ID, PROJECT_ROOT, ProcessingConfig
 
 
 class ModelLoadError(RuntimeError):
@@ -95,7 +96,14 @@ def predict_detections(
 
 
 class YoloByteTrackTracker:
-    """Omotac oko Ultralytics YOLO.track() s eksplicitno postavljenim ByteTrack trackerom."""
+    """Omotac oko Ultralytics YOLO.track() s eksplicitno postavljenim trackerom.
+
+    Ime je povijesno (zadani tracker je ByteTrack); `config.tracker_config`
+    moze biti i `botsort.yaml` ili lokalna YAML datoteka projekta (vidi
+    `resolve_tracker_config`). Nakon svakog kadra biljezi dijagnostiku
+    stvarnog trackera (broj koraka, je li ReID stvarno dobio znacajke) da se
+    ne oslanjamo samo na ono sto pise u YAML-u.
+    """
 
     def __init__(self, config: ProcessingConfig, weights_path: Path):
         # Uvoz unutar funkcije: ultralytics/torch su teski importi i ne
@@ -105,24 +113,95 @@ class YoloByteTrackTracker:
 
         self._config = config
         self._weights_path = weights_path
+        self._tracker_yaml = resolve_tracker_config(config.tracker_config)
         self._model = YOLO(str(weights_path))
+        self._frames = 0
+        self._frames_with_reid_features = 0
+        self._tracks_with_reid_features = 0
 
     @property
     def weights_path(self) -> Path:
         return self._weights_path
 
+    @property
+    def tracker_yaml(self) -> Path:
+        return self._tracker_yaml
+
     def track(self, frame_bgr: np.ndarray) -> list[Detection]:
         results = self._model.track(
             frame_bgr,
             persist=True,
-            tracker=self._config.tracker_config,
+            tracker=str(self._tracker_yaml),
             classes=[self._config.person_class_id],
             conf=self._config.confidence_threshold,
             imgsz=self._config.imgsz,
             device=self._config.device,
             verbose=False,
         )
+        self._frames += 1
+        self._observe_reid()
         return _results_to_detections(results[0])
+
+    def _active_tracker(self):
+        predictor = getattr(self._model, "predictor", None)
+        trackers = getattr(predictor, "trackers", None) if predictor is not None else None
+        return trackers[0] if trackers else None
+
+    def _observe_reid(self) -> None:
+        tracker = self._active_tracker()
+        if tracker is None:
+            return
+        with_feats = [t for t in getattr(tracker, "tracked_stracks", []) if getattr(t, "smooth_feat", None) is not None]
+        if with_feats:
+            self._frames_with_reid_features += 1
+            self._tracks_with_reid_features = max(self._tracks_with_reid_features, len(with_feats))
+
+    def diagnostics(self) -> dict:
+        """Sto je tracker STVARNO radio (ne samo sto pise u konfiguraciji)."""
+        tracker = self._active_tracker()
+        args = getattr(tracker, "args", None)
+        return {
+            "tracker_class": type(tracker).__name__ if tracker is not None else None,
+            "tracker_yaml": str(self._tracker_yaml),
+            "frames_passed_to_track": self._frames,
+            # broj poziva tracker.update(); mora biti jednak broju kadrova (i praznih)
+            "tracker_frame_id": int(getattr(tracker, "frame_id", -1)) if tracker is not None else None,
+            "with_reid_runtime": bool(getattr(args, "with_reid", False)) if args is not None else None,
+            "reid_model_runtime": str(getattr(args, "model", "")) if args is not None else None,
+            "reid_encoder_present": getattr(tracker, "encoder", None) is not None if tracker is not None else False,
+            "frames_with_reid_features": self._frames_with_reid_features,
+            "max_tracks_with_reid_features": self._tracks_with_reid_features,
+        }
+
+
+def resolve_tracker_config(name_or_path: str) -> Path:
+    """Pronadji YAML trackera: lokalna datoteka projekta ili ugradjena Ultralytics konfiguracija.
+
+    Redoslijed: postojeca putanja (apsolutna ili relativna na korijen
+    projekta), zatim ugradjena datoteka iz `ultralytics/cfg/trackers/`.
+    """
+    candidate = Path(name_or_path)
+    if candidate.is_file():
+        return candidate.resolve()
+    project_candidate = PROJECT_ROOT / name_or_path
+    if project_candidate.is_file():
+        return project_candidate.resolve()
+    import ultralytics
+
+    builtin = Path(ultralytics.__file__).parent / "cfg" / "trackers" / name_or_path
+    if builtin.is_file():
+        return builtin
+    raise FileNotFoundError(f"Tracker YAML nije pronadjen: {name_or_path}")
+
+
+def load_tracker_settings(name_or_path: str) -> dict:
+    """Efektivne postavke trackera kakve ce Ultralytics ucitati (za metadata/usporedbu)."""
+    import yaml
+
+    path = resolve_tracker_config(name_or_path)
+    with open(path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return dict(data)
 
 
 def resolve_weights_path(config: ProcessingConfig, models_dir: Path) -> Path:

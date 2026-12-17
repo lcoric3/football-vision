@@ -43,21 +43,44 @@ provjeri kompatibilnost `torch`/`ultralytics` wheel-ova za tu verziju.
 
 ## 2. Pokretanje
 
+Pokreći **iz korijena repozitorija** — tako Streamlit sigurno učita
+`.streamlit/config.toml` (limit uploada 1024 MB). Streamlit 1.64 tu
+datoteku čita i iz mape u kojoj je `video_app.py`, ali starije verzije
+čitaju samo `$CWD/.streamlit/config.toml`, pa je korijen projekta
+najsigurniji izbor:
+
 ```powershell
+cd C:\Repozitorij\football-vision
 .\.venv\Scripts\Activate.ps1
 streamlit run video_app.py
+# bez aktivacije: .\.venv\Scripts\python.exe -m streamlit run video_app.py
 ```
 
-Aplikacija se otvara u pregledniku na `http://localhost:8501`.
+Aplikacija se otvara u pregledniku na `http://localhost:8501`. Nakon
+promjene `.streamlit/config.toml` ili `MAX_UPLOAD_MB` zaustavi server
+(Ctrl+C) i pokreni ga ponovno — Streamlit konfiguraciju čita samo pri
+pokretanju.
 
 ## 3. Gdje staviti snimku
 
-- Upload kroz sučelje: ograničeno na **200 MB** po datoteci.
-- Za veće snimke: stavi MP4 u `data/videos/` i u sučelju odaberi opciju
-  "Lokalna putanja" te upiši punu putanju do datoteke (npr.
-  `C:\Repozitorij\football-vision\data\videos\moja_snimka.mp4`).
-- `data/videos/` i `data/video_runs/` **nisu u Gitu** (vidi `.gitignore`) —
-  snimke i rezultati ostaju lokalni.
+- **Preporučeno: "Lokalna putanja"** (zadana opcija) za snimku koja je već
+  na ovom računalu — nema kopiranja kroz preglednik. Prihvaća razmake i
+  okolne navodnike (Windows "Copy as path"), npr.
+  `"C:\Repozitorij\football-vision\data\videos\moja snimka.mp4"`, ili
+  relativnu putanju od korijena projekta (`data/videos/moja_snimka.mp4`).
+- **Upload kroz sučelje:** do **1024 MB** po datoteci. Isti broj stoji na
+  tri mjesta: `MAX_UPLOAD_MB` u `src/video_analysis/config.py`,
+  `st.file_uploader(..., max_upload_size=MAX_UPLOAD_MB)` u `video_app.py`
+  i `[server] maxUploadSize = 1024` u `.streamlit/config.toml` (test
+  `tests/test_app_state.py` provjerava da se slažu). Upload se sprema u
+  `data/videos/uploads/<ime>_<sha256-prefiks>.mp4`: dvije različite
+  datoteke istog imena više se ne prepisuju, a ista datoteka se ne
+  zapisuje ponovno pri svakom osvježavanju stranice.
+- Rezultati obrade vezani su uz točnu snimku (putanja + veličina + vrijeme
+  izmjene). Kad odabereš drugu snimku, stari rezultati se **ne prikazuju**
+  dok ne pokreneš novu obradu.
+- `data/videos/`, `data/video_runs/` i `data/application/` **nisu u Gitu**
+  (vidi `.gitignore`) — snimke, rezultati i privatni materijali ostaju lokalni.
 
 Preporučeno za prvu provjeru: **30–180 sekundi**, povišena nepomična
 kamera, bez zumiranja tijekom isječka, teren vidljiv u kadru. Izvor za
@@ -139,6 +162,9 @@ Prva verzija radi na CPU-u bez ikakvih dodatnih koraka. GPU je opcionalan:
    i JSON metapodataka, popis privremenih track ID-ova (s prvim/zadnjim
    opažanjem i brojem kadrova — **to nije broj stvarnih igrača**) i graf
    putanje odabranog ID-a u koordinatama slike (x udesno, y prema dolje).
+   Graf koristi isti filtrirani pogled kao tablica (bez ROI/ručno
+   isključenih redaka) i **prekida liniju** gdje ID nije opažen, umjesto da
+   spoji dvije odvojene dionice ravnom crtom.
 
 Ponovno iscrtavanje stranice (npr. promjena odabranog track ID-a) **ne**
 pokreće novu obradu — rezultat ostaje u `st.session_state` dok korisnik
@@ -176,10 +202,17 @@ Svaka obrada dobiva jedinstveni `run_id` i zasebnu mapu
 - `corrections.csv` (ako postoji) — ručne korekcije po track ID-u (npr.
   "ovo je sudac"), zaseban zapis koji **ne mijenja** `tracks.csv`. Stupci:
   `run_id, segment_id, track_id, label, start_s, end_s, created_at, note`.
-  Vidi 9b.
-- `metadata.json` — verzija sheme, izvorni video, rezolucija, FPS/timebase
-  način, interval obrade, model, verzije ovisnosti, tracker postavke,
-  uređaj, broj obrađenih kadrova, status i putanje izlaznih datoteka.
+  Vidi 9b. Korekcija vrijedi samo za retke istog `run_id` + `segment_id`
+  (isti broj ID-a u drugoj obradi je druga osoba).
+- `frames.csv` — jedan redak po obrađenom kadru, i kad nema detekcija
+  (`frame_index, timestamp_s, n_detections, n_with_track_id`). Služi za
+  provjeru da dvije obrade koje uspoređujemo imaju iste dekodirane kadrove.
+- `metadata.json` — verzija sheme (1.3), izvorni video, rezolucija,
+  FPS/timebase način, interval obrade, model, verzije ovisnosti, tracker
+  postavke, **efektivni YAML trackera** (`tracker_settings`), **što je
+  tracker stvarno radio** (`tracker_diagnostics`: broj koraka, jesu li
+  tragovi nosili ReID značajke), vrijeme obrade (`timing`), uređaj, broj
+  obrađenih kadrova, status i putanje izlaznih datoteka.
 
 `track_id` vrijedi **samo unutar** svog `run_id`/`segment_id` — nije
 globalni identifikator igrača i ne jamči isti identitet nakon prekida
@@ -251,6 +284,28 @@ kadrova, broj ID-ova <3 kadra 21→15), ali ne potpuno rjesenje, i nije
 vizualno provjeren rizik laznih detekcija pri nizem pragu — **nije
 promijenjen zadani prag** dok se to ne provjeri. Ovo ostaje otvoreno za
 sljedeci korak, ne za automatsko rjesenje povecanjem `track_buffer`.
+(Napomena o porijeklu: brojke 191→222 i 21→15 potječu iz ranije ručne
+probe na neodređenom uzorku iste snimke, prije postojanja
+`compare_tracking.py`; nisu ponovljene istom metodom.)
+
+## 9e. Eksperiment kontinuiteta ID-a (`compare_tracking.py`)
+
+Kontrolirana usporedba nastavlja 9d: isti dekodirani kadrovi, isti model,
+`imgsz`, uređaj i ROI; mijenja se samo tracker i prag detektora (A–D).
+Opis, rezultati i ograničenja (engleski): [experiment.md](experiment.md).
+Zadani prag u aplikaciji **ostaje 0.25** dok ručni pregled događaja ne
+pokaže da niži prag ne prebacuje ID-ove na krive igrače.
+
+```powershell
+python compare_tracking.py --demo        # sintetički test, bez težina i videa
+python compare_tracking.py --scan --video "data/videos/match.mp4" --seconds 25
+python compare_tracking.py --video "data/videos/match.mp4" --start 97 --seconds 25 --suite portfolio --export-demo B
+python compare_tracking.py --summarize-review "data/video_runs/comparisons/<mapa>/review/review_sheet.csv"
+```
+
+Izlazi sa stvarne snimke idu u `data/video_runs/comparisons/` i
+`data/application/` — oboje je izvan Gita. Upute za ručni pregled
+događaja: [experiment.md](experiment.md#manual-review).
 
 ## 8. Ograničenja prve verzije
 
@@ -283,11 +338,23 @@ sljedeci korak, ne za automatsko rjesenje povecanjem `track_buffer`.
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-pytest -q
+python -m pytest -q
 ```
 
-Testovi (`tests/test_video_analysis_*.py`) pokrivaju, bez preuzimanja
-modela ili mreže:
+Testovi (`tests/`) pokrivaju, bez preuzimanja modela, mreže ili privatne
+snimke:
+
+- `test_compare_tracking.py`: odabir trackera i efektivni YAML (run D se od
+  C razlikuje samo u `with_reid`), svježe stanje po runu, odvojene mape,
+  odbacivanje nepotpunih/neporavnatih runova i lažnog "ReID", prazne
+  detekcije, rupe, brojanje u sažetku, sintetički ByteTrack test i CLI
+  (uključujući putanje greške);
+- `test_review_and_events.py`: odabir događaja iz geometrije detekcija,
+  review redovi koji ostaju `pending`, sažetak pregleda s nepoznatim i
+  nesigurnim ishodima, provjeren usporedni video;
+- `test_app_state.py`: navodnici/razmaci u putanji, upload istog imena ne
+  prepisuje drugi, rezultati vezani uz točnu snimku, isti limit uploada na
+  tri mjesta, korekcije ne "cure" među runovima, graf prekida liniju na rupama;
 
 - transformaciju koordinata natrag u izvornu rezoluciju nakon ROI/crop-a;
 - čitanje pravih video metapodataka i vremenskih oznaka/početnog offseta
@@ -318,27 +385,55 @@ odjeljak 11), ne automatiziranim unit testovima.
 - Streamlit sučelje se pokreće bez grešaka pri importu/renderiranju
   početne stranice (provjereno pokretanjem `streamlit run video_app.py` i
   HTTP zahtjevom na lokalni port).
-- Svih 11 automatiziranih testova prolazi (`pytest -q`).
 
-**NIJE testirano (potrebna je stvarna nogometna snimka):**
+**Dodatno provjereno u prosincu 2026. (stvarna snimka 3840×1906, 25 fps, 240 s):**
 
-- Stvarna detekcija i kvaliteta praćenja igrača — stabilnost track ID-ova
-  kroz preklapanja, pokrivenost, položaj donje-središnje točke bounding
-  boxa u odnosu na stopala — jer u ovoj sesiji nije bila dostupna nijedna
-  stvarna snimka treninga/utakmice niti isječak iz SoccerTrack v2
-  (zahtijeva prijavu na Hugging Face).
-- Interakcija upload/preview/progress-bar kroz preglednik na stvarnom
-  korisničkom kliku (ručno klikanje kroz UI) — provjerena je samo da
-  se stranica ispravno servira i da backend logika radi ispravno kroz
-  direktne pozive; puni "klik po klik" prolaz kroz sučelje s pravom
-  snimkom ostaje na korisniku da isproba.
-- Ponašanje na duljim/HD/60 fps snimkama i stvarna brzina obrade na
-  ovom računalu (CPU vrijeme po sekundi videa) — nije izmjereno jer
-  nema referentne snimke; ne uspoređuj s brojkama iz drugih projekata
-  dok se ne izmjeri lokalno.
+- `streamlit.testing.v1.AppTest` (bez preglednika): otvaranje stvarne
+  snimke preko "Lokalna putanja" s navodnicima i razmacima → rezolucija,
+  FPS, trajanje i pregled prvog kadra prikazani; obrada kratkog
+  sintetičkog isječka → rezultati prikazani; zamjena snimke → stari
+  rezultati sakriveni; povratak na prvu snimku → rezultati opet vidljivi;
+  nepostojeća putanja → jasna greška.
+- Pokrenut Streamlit server iz korijena projekta: stvarni HTTP PUT
+  sintetičke datoteke od 250 MB na upload rutu prihvaćen (HTTP 204), a
+  najavljenih 1100 MB odbijeno (HTTP 413). XSRF zaštita je za taj testni
+  proces bila isključena jer testni klijent nema kolačić preglednika.
+- Usporedba A–D na isječku 97–122 s: sve četiri obrade uspješne,
+  poravnate i bit-identične pri ponovljenom izvođenju (vidi
+  [experiment.md](experiment.md)).
+- Automatizirani testovi prolaze (`python -m pytest -q`).
 
-**Sljedeći korak za korisnika:** stavi jedan kratki (30–60 s) MP4 u
-`data/videos/`, pokreni `streamlit run video_app.py`, odaberi ga kroz
-"Lokalna putanja" i pokreni obradu. Provjeri prema odjeljku 7 plana u
-`Football_Vision_Claude_Code_Prompt.md` (stabilnost identiteta,
-pokrivenost, položaj, vrijeme, ponovljena obrada, praktična korist).
+**Dodatna provjera prijenosa u pregledniku** (izvedena neovisno, u
+zasebnom testnom okruženju; nije ponovljena na ovom računalu)
+
+- Chromium bez grafičkog sučelja prihvatio je probni MP4 od 512 MiB
+  preko polja za odabir datoteke uz uključenu XSRF zaštitu (HTTP 204).
+  Pregled je prikazao prvi kadar i metapodatke. Datoteka je sadržavala
+  kratak sintetički video s dodatnim praznim prostorom do zadane veličine.
+  Ta provjera pokriva prijenos i pregled, a ne kvalitetu praćenja.
+
+**I dalje NIJE testirano:**
+
+- Je li ID nakon preklapanja ostao na **istom** igraču — ručno je
+  pregledan tek jedan od 16 redaka (E3 / D: ID 116 prešao je s plavog na
+  bijelog igrača, potvrđeno kadar po kadar u videu). Ostalih 15 redaka u
+  `review/aligned/review_sheet.csv` čeka ručni pregled.
+- Ponašanje na GPU-u i na snimkama s pomičnom kamerom/zumiranjem.
+
+### Ručni pregled E1–E4
+
+Ako koristiš postojeću usporedbu, ponovno izradi slike iz spremljenih
+rezultata. U naredbi zamijeni ime mape i izvornu snimku.
+
+```powershell
+python compare_tracking.py --from-comparison "data/video_runs/comparisons/<mapa>" --video "data/videos/utakmica.mp4"
+```
+
+U ispisanoj mapi `review/aligned/` (ili `aligned_2/` i dalje) nalaze se
+nove slike i prazna tablica za ocjenjivanje. Postojeće bilješke ostaju
+u staroj mapi. Pregledaj pet trenutaka u svakom retku. Oznaka T je
+na drugom kadru, točno na početku preklapanja. Prvi kadar daje kontekst.
+Ako nije jasno koji je igrač izašao iz preklapanja, označi `uncertain`.
+Za nepregledane retke ostavi `pending`. Za pregledane upiši `reviewed`
+u `review_status` te ishod u `outcome` prema [uputama](experiment.md#manual-review).
+Na kraju upotrijebi `--summarize-review` s putanjom do popunjene tablice.

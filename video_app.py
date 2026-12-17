@@ -3,9 +3,11 @@
 Tanka UI integracija: sva poslovna logika (citanje videa, detekcija,
 tracking, izvoz) zivi u `src/video_analysis`, neovisno o sucelju.
 
-Pokretanje (Windows PowerShell, iz korijena repozitorija):
+Pokretanje (Windows PowerShell, IZ KORIJENA repozitorija - tamo je
+.streamlit/config.toml s limitom uploada od 1024 MB):
     .\\.venv\\Scripts\\Activate.ps1
     streamlit run video_app.py
+Nakon promjene .streamlit/config.toml server treba ponovno pokrenuti (Ctrl+C).
 
 Vise detalja u docs/video_analysis.md.
 """
@@ -13,7 +15,6 @@ Vise detalja u docs/video_analysis.md.
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -23,12 +24,14 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from video_analysis import corrections, pipeline, rerender, video_io, visualization  # noqa: E402
+from video_analysis import app_state, corrections, pipeline, rerender, video_io, visualization  # noqa: E402
 from video_analysis.config import (  # noqa: E402
     DEFAULT_IMGSZ,
     DEFAULT_SEGMENT_SECONDS,
     MAX_SEGMENT_SECONDS,
     MAX_UPLOAD_MB,
+    PROJECT_ROOT,
+    UPLOADS_DIR,
     VIDEOS_DIR,
     ProcessingConfig,
     ensure_data_dirs,
@@ -79,21 +82,30 @@ def main() -> None:
         st.session_state["run_result"] = None
     if "selected_video_path" not in st.session_state:
         st.session_state["selected_video_path"] = None
+    if "run_video_fingerprint" not in st.session_state:
+        st.session_state["run_video_fingerprint"] = None
+    if "saved_uploads" not in st.session_state:
+        st.session_state["saved_uploads"] = {}  # file_id -> spremljena putanja (upload se zapisuje samo jednom)
 
     # --- 1. Odabir izvora videa -------------------------------------------------
     st.header("1. Ucitaj snimku")
     source_mode = st.radio(
         "Izvor videa",
         ["Upload datoteke", "Lokalna putanja"],
+        index=1,
         horizontal=True,
-        help=f"Upload je ogranicen na {MAX_UPLOAD_MB} MB. Za vece snimke koristi lokalnu putanju.",
+        help=(
+            f"Upload je ogranicen na {MAX_UPLOAD_MB} MB. Za snimku koja je vec na ovom racunalu "
+            "brza je 'Lokalna putanja' (nema kopiranja kroz preglednik)."
+        ),
     )
 
     video_path: Path | None = None
 
     if source_mode == "Upload datoteke":
         uploaded = st.file_uploader(
-            "MP4 datoteka", type=["mp4"], accept_multiple_files=False,
+            f"MP4 datoteka (do {MAX_UPLOAD_MB} MB)", type=["mp4"], accept_multiple_files=False,
+            max_upload_size=MAX_UPLOAD_MB,
         )
         if uploaded is not None:
             size_mb = uploaded.size / (1024 * 1024)
@@ -103,22 +115,32 @@ def main() -> None:
                     "Koristi opciju 'Lokalna putanja' za vece snimke."
                 )
             else:
-                dest = VIDEOS_DIR / uploaded.name
-                with open(dest, "wb") as f:
-                    f.write(uploaded.getbuffer())
-                video_path = dest
-                st.success(f"Spremljeno lokalno: {dest}")
+                saved = st.session_state["saved_uploads"].get(uploaded.file_id)
+                if saved is None or not Path(saved).exists():
+                    # Ime sadrzi sha256 prefiks sadrzaja: drugi upload istog imena NE prepisuje
+                    # prethodni (ni originalnu snimku u data/videos/).
+                    with st.spinner("Spremanje uploada lokalno..."):
+                        saved = str(app_state.save_upload(UPLOADS_DIR, uploaded.name, uploaded.getbuffer()))
+                    st.session_state["saved_uploads"][uploaded.file_id] = saved
+                video_path = Path(saved)
+                st.success(f"Spremljeno lokalno: {video_path}")
     else:
         default_hint = str(VIDEOS_DIR / "primjer.mp4")
         path_str = st.text_input(
             "Puna lokalna putanja do MP4 datoteke",
             placeholder=default_hint,
+            help="Mozes zalijepiti putanju s navodnicima (Windows 'Copy as path'). Relativna putanja "
+                 "racuna se od korijena projekta, npr. data/videos/snimka.mp4.",
         )
-        if path_str:
-            candidate = Path(path_str)
-            if candidate.exists():
+        if path_str and path_str.strip():
+            try:
+                candidate = app_state.normalize_local_path(path_str, base_dir=PROJECT_ROOT)
+            except ValueError as exc:
+                st.error(str(exc))
+                candidate = None
+            if candidate is not None and candidate.is_file():
                 video_path = candidate
-            else:
+            elif candidate is not None:
                 st.error(f"Datoteka ne postoji: {candidate}")
 
     if video_path is None:
@@ -129,6 +151,7 @@ def main() -> None:
         return
 
     st.session_state["selected_video_path"] = str(video_path)
+    current_fingerprint = app_state.VideoFingerprint.of(video_path)
 
     # --- 2. Metapodaci i pregled kadra ------------------------------------------
     try:
@@ -276,6 +299,7 @@ def main() -> None:
             result = pipeline.process_video(video_path, config, progress_callback=on_progress)
 
         st.session_state["run_result"] = result
+        st.session_state["run_video_fingerprint"] = current_fingerprint
         progress_bar.progress(1.0)
         status_text.text(f"Zavrseno. Obradeno kadrova: {result.frames_processed}")
 
@@ -285,9 +309,14 @@ def main() -> None:
         st.info("Rezultati ce se prikazati ovdje nakon obrade.")
         return
 
-    if str(video_path) != st.session_state.get("selected_video_path"):
-        # zadrzi prikaz rezultata i kad korisnik u medjuvremenu promijeni odabir videa
-        pass
+    if not app_state.result_belongs_to(st.session_state.get("run_video_fingerprint"), current_fingerprint):
+        # Rezultati pripadaju drugoj snimci (ili istoj putanji s promijenjenim sadrzajem) -
+        # ne prikazuj ih uz ovu snimku da se ne pomijesaju.
+        st.info(
+            "Spremljeni rezultati odnose se na drugu snimku (ili je datoteka u medjuvremenu "
+            "promijenjena). Pokreni obradu za odabranu snimku."
+        )
+        return
 
     st.header("5. Rezultati")
     kind, label = STATUS_LABELS.get(result.status, ("info", result.status))
@@ -364,8 +393,13 @@ def main() -> None:
         track_ids = full_summary["track_id"].tolist()
         selected_track = st.selectbox("Odaberi track ID za prikaz putanje", track_ids)
         if selected_track is not None:
-            fig = visualization.plot_trajectory(result.tracks_df, int(selected_track))
+            visible_rows = effective_df[~effective_df["excluded"].astype(bool)]
+            fig = visualization.plot_trajectory(visible_rows, int(selected_track))
             st.pyplot(fig)
+            st.caption(
+                "Graf koristi isti filtrirani pogled kao tablica (bez ROI/rucno iskljucenih redaka); "
+                "linija se prekida gdje ID nije opazen."
+            )
 
         # --- Rucne korekcije (npr. oznaci pomocnog suca) ---------------------
         st.subheader("Oznaci trag (npr. sudac) — vrijedi samo za ovu obradu")

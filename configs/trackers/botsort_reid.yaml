@@ -1,0 +1,26 @@
+# Run D of compare_tracking.py: BoT-SORT with appearance features switched on.
+# Identical to the installed Ultralytics 8.4.x botsort.yaml except `with_reid: True`,
+# so the C vs D comparison isolates the effect of appearance features.
+#
+# `model: auto` does NOT load a dedicated person re-identification network:
+# Ultralytics pools the YOLO detector's own feature maps for each box and uses
+# them as an appearance embedding. compare_tracking.py checks at runtime that
+# tracks really carried features before it labels a run as "ReID on".
+# Source of defaults: ultralytics/cfg/trackers/botsort.yaml (AGPL-3.0, Ultralytics).
+
+tracker_type: botsort
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.25
+track_buffer: 30
+match_thresh: 0.8
+fuse_score: True
+
+# BoT-SORT specifics
+gmc_method: sparseOptFlow
+
+# ReID
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: True
+model: auto
