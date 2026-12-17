@@ -146,13 +146,13 @@ streamlit run video_app.py   # from the project root
 
 For large files on the same machine, use **Lokalna putanja** (local path).
 Upload accepts files up to 1024 MB (`.streamlit/config.toml`). A 250 MB
-server-side upload was tested locally; a 512 MiB upload through a headless
-Chromium file picker was tested independently in a separate test environment.
+upload sent directly to the local server was accepted; uploads of that size
+through a browser have not been tested.
 
 ## Limitations
 
-* One clip, one 25-second window, four events, one static camera; players
-  are only 60–90 px tall.
+* One clip, one 25-second window, four events, one static camera; tracked
+  person boxes are small (median about 62 px tall, middle half 50–89 px).
 * Only one identity outcome is human-verified. Fragmentation counts are not
   identity accuracy.
 * Events come from detector geometry: fully hidden players, single merged

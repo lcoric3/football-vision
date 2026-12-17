@@ -147,7 +147,8 @@ The author watched the A vs D side-by-side video frame by frame
 | 115.20 s | the wrong assignment is confirmed |
 
 Outcome: **`id_transferred_to_other`**. The tracker output agrees with
-this timeline: IDs 116 and 345 overlap for frames 2858–2866; 345 ends at
+this timeline: IDs 116 and 345 are reported alternately in frames
+2856–2866, with overlapping boxes in six of those frames; 345 ends at
 frame 2866 (114.64 s); 116 reappears at frame 2868 (114.72 s) where 345 was
 last seen and reverses its horizontal direction; 448 starts at frame 2878
 (115.12 s). The switch happens 0.32 s *after* the detector-measured overlap
@@ -163,7 +164,7 @@ What this example shows, and what it does not:
 * **Not established.** *Why* the association chose the white player. Plausible
   causes, none tested: (1) a Kalman motion prediction that, after a short
   occlusion, fitted the white player's box better; (2) detector feature
-  maps pooled from small, overlapping boxes (players are 60–90 px tall)
+  maps pooled from small, overlapping boxes (median box about 62 px tall)
   that carry little kit-colour information and mix both players; (3) the
   low detector cutoff (0.10) admitting a box that covered both players
   during the overlap. Distinguishing them would need the per-frame
@@ -282,7 +283,8 @@ events after seeing which tracker failed. That choice has costs:
 ### 5b. Measurement and review
 
 * One clip, one 25-second window, four automatically chosen events, one
-  camera setup; small players (60–90 px tall) and a static wide view.
+  camera setup; small players (median tracked box about 62 px tall, middle
+  half 50–89 px) and a static wide view.
 * The summaries describe track lengths and counts. We lack identity labels.
 * The entry ID is the tracked box with IoU ≥ 0.5 to the target's detector
   box. A tracked box that covers *both* players can pass this test, so the

@@ -403,17 +403,11 @@ odjeljak 11), ne automatiziranim unit testovima.
   [experiment.md](experiment.md)).
 - Automatizirani testovi prolaze (`python -m pytest -q`).
 
-**Dodatna provjera prijenosa u pregledniku** (izvedena neovisno, u
-zasebnom testnom okruženju; nije ponovljena na ovom računalu)
-
-- Chromium bez grafičkog sučelja prihvatio je probni MP4 od 512 MiB
-  preko polja za odabir datoteke uz uključenu XSRF zaštitu (HTTP 204).
-  Pregled je prikazao prvi kadar i metapodatke. Datoteka je sadržavala
-  kratak sintetički video s dodatnim praznim prostorom do zadane veličine.
-  Ta provjera pokriva prijenos i pregled, a ne kvalitetu praćenja.
-
 **I dalje NIJE testirano:**
 
+- Prijenos velike datoteke kroz stvarni preglednik (polje za odabir
+  datoteke, uključena XSRF zaštita) — provjeren je samo HTTP PUT od 250 MB
+  izravno na server.
 - Je li ID nakon preklapanja ostao na **istom** igraču — ručno je
   pregledan tek jedan od 16 redaka (E3 / D: ID 116 prešao je s plavog na
   bijelog igrača, potvrđeno kadar po kadar u videu). Ostalih 15 redaka u
